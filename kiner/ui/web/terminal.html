@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link href="./assets/xterm.min.css" rel="stylesheet">
+<style>
+  *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0C0C0C; }
+  #terminal { width: 100%; height: 100%; }
+  .xterm { height: 100%; padding: 4px; }
+</style>
+<!--
+  writeToTerminal is defined BEFORE any external <script> so Python
+  can call it at any time — even while CDN scripts are still loading
+  or if they fail entirely.  Data arriving before xterm.js is ready
+  is queued and flushed once the terminal initialises.
+-->
+<script>
+  window._termQueue = [];
+  window.writeToTerminal = function (data) {
+    window._termQueue.push(data);
+  };
+</script>
+<script src="./assets/xterm.min.js"></script>
+<script src="./assets/xterm-addon-fit.min.js"></script>
+</head>
+<body>
+<div id="terminal"></div>
+<script>
+(function () {
+  if (typeof Terminal === 'undefined') {
+    console.error('[Kiner] xterm.js 加载失败 — Terminal 未定义');
+    return;
+  }
+
+  // ── resolve FitAddon constructor ──────────────────────────────
+  // BootCDN may expose the constructor as FitAddon  or  as
+  // FitAddon.FitAddon (UMD namespace pattern).  Try both.
+  var FitAddonCtor = null;
+  if (typeof FitAddon !== 'undefined') {
+    FitAddonCtor = FitAddon.FitAddon || FitAddon;
+  }
+
+  // ── create terminal ───────────────────────────────────────────
+  var term = new Terminal({
+    fontSize: 13,
+    fontFamily: 'Consolas, "Courier New", monospace',
+    theme: {
+      background: '#0C0C0C',
+      foreground: '#CCCCCC',
+      cursor: '#CCCCCC',
+      selectionBackground: '#CCCCCC',
+      selectionForeground: '#0C0C0C',
+      black: '#0C0C0C',
+      red: '#C50F1F',
+      green: '#13A10E',
+      yellow: '#C19C00',
+      blue: '#0037DA',
+      magenta: '#881798',
+      cyan: '#3A96DD',
+      white: '#CCCCCC',
+      brightBlack: '#767676',
+      brightRed: '#E74856',
+      brightGreen: '#16C60C',
+      brightYellow: '#F9F1A5',
+      brightBlue: '#3B78FF',
+      brightMagenta: '#B4009E',
+      brightCyan: '#61D6D6',
+      brightWhite: '#F2F2F2'
+    },
+    cursorBlink: true,
+    cursorStyle: 'bar',
+    scrollback: 8000,
+    allowProposedApi: true,
+    convertEol: true,
+  });
+
+  if (FitAddonCtor) {
+    var fitAddon = new FitAddonCtor();
+    term.loadAddon(fitAddon);
+    term.open(document.getElementById('terminal'));
+    fitAddon.fit();
+    window.addEventListener('resize', function () { fitAddon.fit(); sendResize(); });
+  } else {
+    term.open(document.getElementById('terminal'));
+  }
+
+  // ── flush queued data + patch writeToTerminal ─────────────────
+  var pending = window._termQueue;
+  window._termQueue = null;
+  if (pending.length) {
+    pending.forEach(function (d) { term.write(d); });
+  }
+  window.writeToTerminal = function (data) {
+    term.write(data);
+  };
+
+  // ── JS → Python keystroke bridge (console interception) ────────
+  term.onData(function (data) {
+    console.debug('KINER_INPUT:' + data);
+  });
+
+  // ── PTY size synchronisation ──────────────────────────────────
+  function sendResize() {
+    if (fitAddon) { fitAddon.fit(); }
+    console.debug('KINER_RESIZE:' + term.cols + ',' + term.rows);
+  }
+  sendResize();  // report initial size once xterm is ready
+})();
+</script>
+</body>
+</html>
