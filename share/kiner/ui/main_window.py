@@ -22,8 +22,8 @@ from PyQt6.QtWidgets import (
 
 from kiner.agent.llm_provider.deepseek import DeepSeekProvider
 from kiner.agent.tools.system_terminal import SystemTerminal
-from kiner.config.prompts import REFINER_PROMPT, build_system_prompt
-from kiner.core.workers import RefinerWorker, ShellWorker
+from kiner.config.prompts import DISTILLER_PROMPT, PROCESSOR_PROMPT, build_system_prompt
+from kiner.core.workers import DistillerWorker, ProcessorWorker, ShellWorker
 from kiner.ui.components.director_bar import DirectorBar
 from kiner.ui.components.skill_slot import SkillSlotPanel
 from kiner.ui.components.terminal_view import TerminalView
@@ -305,7 +305,7 @@ class MainWindow(QMainWindow):
         self.distiller_area = QTextEdit()
         self.distiller_area.setReadOnly(False)
         self.distiller_area.setPlaceholderText(
-            "意图缓冲区 — 左滑蒸馏后，蒸馏结果将出现在这里，审查后可点 ▷ 下发执行"
+            "意图缓冲区 — 输入蒸馏后将展示结构化意图，点 ⚡ 用技能槽处理，再点 ▶ 执行"
         )
 
         self._terminal = TerminalView()
@@ -363,7 +363,7 @@ class MainWindow(QMainWindow):
             }
         """)
 
-        self._mode_label = QLabel("输入→蒸馏→执行", central)
+        self._mode_label = QLabel("蒸馏→处理→执行", central)
         self._mode_label.setStyleSheet(
             "QLabel { color: #71717A; font-family: \"Microsoft YaHei\";"
             " font-size: 11px; background: transparent; }"
@@ -459,8 +459,9 @@ class MainWindow(QMainWindow):
 
         self._mode: str = "distill_exec"  # "distill_exec" | "direct_exec"
         self._press_point = QPoint()
-        self._worker: RefinerWorker | ShellWorker | None = None
+        self._worker: DistillerWorker | ProcessorWorker | ShellWorker | None = None
         self._executing = False
+        self._distilled = False
 
         # ── focus / glow / breath system ────────────────────────
         # focus zones: 0 = distiller, 1 = terminal, 2 = input
@@ -584,8 +585,8 @@ class MainWindow(QMainWindow):
     # ── focus / glow / breath ────────────────────────────────────
 
     _FOCUS_COLORS = {
-        0: QColor("#10B981"),   # distiller — 翠绿荧光
-        1: QColor("#3B82F6"),   # terminal — 蓝色荧光
+        0: QColor("#3B82F6"),   # distiller — 蓝色荧光
+        1: QColor("#10B981"),   # terminal — 翠绿荧光
         2: QColor("#F59E0B"),   # input   — 琥珀荧光
     }
 
@@ -609,6 +610,54 @@ class MainWindow(QMainWindow):
         else:
             target = "left" if self._mode == "distill_exec" else "right"
             self._update_input_bar_style(target)
+
+    # ── send button state ─────────────────────────────────────────
+
+    def _update_send_button(self) -> None:
+        """Style the send button to indicate its current function.
+
+        Amber ⚡ = process distilled intent.  Green ▶ = execute to terminal.
+        """
+        if self._mode == "distill_exec" and self._distilled:
+            self._send_btn.setText("⚡")
+            self._send_btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #D97706;
+                    color: #FFFFFF;
+                    border: 2px solid #B45309;
+                    border-radius: 20px;
+                    font-family: "Consolas";
+                    font-size: 14px;
+                    font-weight: bold;
+                }
+                QPushButton:hover {
+                    background-color: #F59E0B;
+                    border: 2px solid #FCD34D;
+                }
+                QPushButton:pressed {
+                    background-color: #B45309;
+                }
+            """)
+        else:
+            self._send_btn.setText("▶")
+            self._send_btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #10B981;
+                    color: #FFFFFF;
+                    border: 2px solid #059669;
+                    border-radius: 20px;
+                    font-family: "Consolas";
+                    font-size: 14px;
+                    font-weight: bold;
+                }
+                QPushButton:hover {
+                    background-color: #34D399;
+                    border: 2px solid #6EE7B7;
+                }
+                QPushButton:pressed {
+                    background-color: #059669;
+                }
+            """)
 
     def _apply_focus_glow(self) -> None:
         # clear all existing effects
@@ -677,11 +726,19 @@ class MainWindow(QMainWindow):
         # Esc — cancel running worker
         if key == Qt.Key.Key_Escape:
             if self._worker is not None and self._worker.isRunning():
-                self._worker.cancel()
+                try:
+                    self._worker.cancel()
+                except AttributeError:
+                    print("[MainWindow] Worker has no cancel(), using terminate+quit")
+                    self._worker.terminate()
+                    self._worker.wait(1000)
                 self._cleanup_worker()
-                self.distiller_area.setPlainText("[已中断]")
-                self._stop_breathing()
-                return
+            self._distilled = False
+            self._executing = False
+            self._input_line.setReadOnly(False)
+            self._update_send_button()
+            self._stop_breathing()
+            return
 
         # Ctrl+Right / Ctrl+Down — cycle focus forward
         if key in (Qt.Key.Key_Right, Qt.Key.Key_Down) \
@@ -735,16 +792,18 @@ class MainWindow(QMainWindow):
     #
 
     def _on_dispatch(self, direction: str) -> None:
-        if self._executing:
-            return
-
+        # Mode switching is always allowed — it doesn't interfere with
+        # running workers.  The _executing flag only gates the input bar
+        # and send button in distill_exec mode (to avoid double-processing).
         if direction == "left":
             self._mode = "distill_exec"
         else:
             self._mode = "direct_exec"
 
+        self._distilled = False
+
         if self._mode == "distill_exec":
-            self._mode_label.setText("输入→蒸馏→执行")
+            self._mode_label.setText("蒸馏→处理→执行")
             self._update_input_bar_style("left")
             self._overlay.set_mode("left")
         else:
@@ -752,36 +811,116 @@ class MainWindow(QMainWindow):
             self._update_input_bar_style("right")
             self._overlay.set_mode("right")
 
+        self._update_send_button()
+
     def _on_skill_changed(self, key: str) -> None:
         self._synapse_mode = key
 
-    # ── refiner callbacks (phase 1) ─────────────────────────────
-    #
-    #   result → distiller_area  ONLY.  Never touch the terminal.
+    # ── distiller callbacks (phase 1: pure distillation) ─────────
 
-    def _on_refiner_finished(self, result: str) -> None:
+    def _on_distiller_finished(self, result: str) -> None:
         clean = result.strip()
         if not clean:
-            clean = 'echo "无效指令"'
+            clean = "[蒸馏失败] 模型返回空内容"
         self.distiller_area.setPlainText(clean)
+        self._distilled = True
+        self._update_send_button()
+        self._cleanup_worker()
 
-    def _on_refiner_error(self, message: str) -> None:
+    def _on_distiller_error(self, message: str) -> None:
         self.distiller_area.setPlainText(f"[蒸馏失败] {message}")
+        self._cleanup_worker()
 
-    # ── send button + right swipe → terminal (phase 2) ──────────
+    # ── processor callbacks (phase 2: skill-mode processing) ──────
+
+    def _on_processor_chunk(self, chunk: str) -> None:
+        cursor = self.distiller_area.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        cursor.insertText(chunk)
+        sb = self.distiller_area.verticalScrollBar()
+        if sb:
+            sb.setValue(sb.maximum())
+
+    def _on_processor_finished(self, status: str) -> None:
+        self._distilled = False
+        self._update_send_button()
+        self._stop_breathing()
+        self._executing = False
+        self._input_line.setReadOnly(False)
+        self._director_bar.setStyleSheet(
+            "DirectorBar { background: #18181B; border-top: 1px solid #27272A; }"
+            "DirectorBar:hover { background: #27272A; }"
+        )
+        self._cleanup_worker()
+        if status != "ok":
+            cursor = self.distiller_area.textCursor()
+            cursor.movePosition(cursor.MoveOperation.End)
+            cursor.insertText(f"\n\n[处理错误] {status}")
+
+    def _on_processor_error(self, message: str) -> None:
+        self.distiller_area.setPlainText(f"[处理失败] {message}")
+        self._distilled = False
+        self._update_send_button()
+        self._stop_breathing()
+        self._executing = False
+        self._input_line.setReadOnly(False)
+        self._cleanup_worker()
+
+    # ── send button → process or execute ─────────────────────────
 
     def _on_send_to_terminal(self) -> None:
+        # direct_exec always works — it just writes to the persistent PTY
         if self._mode == "direct_exec":
             text = self._input_line.text().strip()
-            if text:
-                self._input_line.clear()
-        else:
-            text = self.distiller_area.toPlainText().strip()
+            if not text:
+                return
+            self._input_line.clear()
+            ok = self._sys_terminal.write_command(text + "\r\n")
+            if not ok:
+                self._terminal.append_ansi_text(
+                    "\033[31m[错误] CMD 进程异常，已尝试重启\033[0m\r\n"
+                )
+            return
+
+        # distill_exec mode — guard against double-processing
+        if self._executing:
+            print("[MainWindow] 发送按钮被阻塞 — _executing=True (等待当前任务完成)")
+            return
+
+        text = self.distiller_area.toPlainText().strip()
         if not text:
             return
-        ok = self._sys_terminal.write_command(text + "\r\n")
-        if not ok:
-            self._terminal.append_ansi_text("\033[31m[错误] CMD 进程异常，已尝试重启\033[0m\r\n")
+
+        if self._distilled:
+            self._run_processor(text)
+        else:
+            ok = self._sys_terminal.write_command(text + "\r\n")
+            if not ok:
+                self._terminal.append_ansi_text(
+                    "\033[31m[错误] CMD 进程异常，已尝试重启\033[0m\r\n"
+                )
+
+    def _run_processor(self, distilled_text: str) -> None:
+        """Phase 2: run distilled intent through the current skill mode."""
+        self._executing = True
+        self._input_line.setReadOnly(True)
+        self._director_bar.setStyleSheet(
+            "DirectorBar { background: #065F46; border-top: 1px solid #10B981; }"
+        )
+        self._start_breathing()
+
+        self.distiller_area.clear()
+
+        self._cleanup_worker()
+        combined = build_system_prompt(self._synapse_mode, PROCESSOR_PROMPT)
+        self._worker = ProcessorWorker(
+            distilled_text, DeepSeekProvider(),
+            system_prompt=combined,
+        )
+        self._worker.output_ready.connect(self._on_processor_chunk)
+        self._worker.finished.connect(self._on_processor_finished)
+        self._worker.error.connect(self._on_processor_error)
+        self._worker.start()
 
     # ── shell worker feedback ───────────────────────────────────
 
@@ -804,14 +943,11 @@ class MainWindow(QMainWindow):
 
     # ── quick input (Enter key) ─────────────────────────────────
     #
-    #   $<cmd>     → ShellWorker (one-shot)
-    #   direct_exec → write to persistent CMD directly
-    #   distill_exec → RefinerWorker → distiller_area
+    #   $<cmd>       → ShellWorker (one-shot)      — always allowed
+    #   direct_exec  → write to persistent PTY     — always allowed
+    #   distill_exec → DistillerWorker (pure)      — blocked while _executing
 
     def _on_input_submit(self) -> None:
-        if self._executing:
-            return
-
         text = self._input_line.text().strip()
         if not text:
             return
@@ -829,14 +965,20 @@ class MainWindow(QMainWindow):
             if not ok:
                 self._terminal.append_ansi_text("\033[31m[错误] CMD 进程异常，已尝试重启\033[0m\r\n")
         else:
+            # distill_exec mode — block when a worker is already running
+            if self._executing:
+                print("[MainWindow] distill_exec 被阻塞 — _executing=True")
+                self._input_line.setText(text)  # restore text so user can try again
+                return
             self._cleanup_worker()
-            combined = build_system_prompt(self._synapse_mode, REFINER_PROMPT)
-            self._worker = RefinerWorker(
+            self._distilled = False
+            self._update_send_button()
+            self._worker = DistillerWorker(
                 text, DeepSeekProvider(),
-                system_prompt=combined,
+                system_prompt=DISTILLER_PROMPT,
             )
-            self._worker.finished.connect(self._on_refiner_finished)
-            self._worker.error.connect(self._on_refiner_error)
+            self._worker.finished.connect(self._on_distiller_finished)
+            self._worker.error.connect(self._on_distiller_error)
             self._worker.start()
 
     # ── lifecycle ───────────────────────────────────────────────

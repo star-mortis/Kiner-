@@ -79,7 +79,9 @@ class SystemTerminal(QObject):
 
         self._pty = PTY(80, 24)
         spawn_cmd = f'cmd.exe /s /c "{command}"'
-        self._pty.spawn(spawn_cmd)
+        print(f"[SystemTerminal] execute: spawning {spawn_cmd!r}")
+        env_block = self._build_env_block()
+        self._pty.spawn(spawn_cmd, env=env_block)
         self._start_reader()
 
     # ── persistent API ───────────────────────────────────────────────
@@ -88,7 +90,9 @@ class SystemTerminal(QObject):
         """Launch an interactive ``cmd.exe`` that stays alive across commands.
 
         The working directory is locked to the project root by injecting
-        a ``cd /d`` command right after spawning.
+        a ``cd /d`` command right after spawning.  Critical PATH entries
+        (e.g. npm global bin) are also injected so that tools like
+        ``claude`` are always discoverable.
         """
         self._cleanup()
         self._persistent = True
@@ -96,7 +100,13 @@ class SystemTerminal(QObject):
         self._pty = PTY(80, 24)
         cwd = os.getcwd()
         print(f"[SystemTerminal] 启动持久 PTY cmd.exe (cwd={cwd})")
-        self._pty.spawn("cmd.exe")
+
+        # Build an explicit environment block so the child cmd.exe always
+        # sees the full PATH — including per-user npm / pip / cargo bins
+        # that may be dropped by certain shell configurations or winpty
+        # edge-cases (observed after crashes where env inheritance fails).
+        env_block = self._build_env_block()
+        self._pty.spawn("cmd.exe", env=env_block)
         self._start_reader()
 
         # Set working directory once the shell is ready
@@ -118,6 +128,7 @@ class SystemTerminal(QObject):
             return False
         try:
             self._pty.write(text)
+            print(f"[SystemTerminal] write_command: {text!r}")
             return True
         except Exception as exc:
             print(f"[SystemTerminal] write_command 失败: {exc}")
@@ -139,6 +150,26 @@ class SystemTerminal(QObject):
         self._cleanup()
 
     # ── internals ────────────────────────────────────────────────────
+
+    @staticmethod
+    def _build_env_block() -> str:
+        """Build a null-separated environment block for winpty.
+
+        Returns the current process environment encoded as
+        ``name=value\\0name=value\\0...\\0`` — the format that
+        ``CreateProcessW`` and winpty's ``PTY.spawn(env=…)`` expect.
+
+        Explicitly passing the environment (rather than relying on
+        ``env=None`` inheritance) avoids edge-cases where winpty
+        fails to copy the full PATH — observed on Windows after
+        application crashes, where the per-user npm/pip/bin
+        directories were lost.
+        """
+        parts: list[str] = []
+        for key, value in os.environ.items():
+            parts.append(f"{key}={value}")
+        parts.append("")  # trailing null terminator
+        return "\0".join(parts)
 
     def _start_reader(self) -> None:
         assert self._pty is not None

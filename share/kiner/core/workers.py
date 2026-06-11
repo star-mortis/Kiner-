@@ -4,11 +4,11 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 from kiner.agent.llm_provider.base import BaseLLM
 from kiner.agent.tools.system_terminal import SystemTerminal
-from kiner.config.prompts import EXECUTOR_PROMPT, REFINER_PROMPT
+from kiner.config.prompts import DISTILLER_PROMPT, EXECUTOR_PROMPT, PROCESSOR_PROMPT
 
 
-class RefinerWorker(QThread):
-    """Offload refinement to a background thread so the UI stays responsive."""
+class DistillerWorker(QThread):
+    """Pure distillation in a background thread — no skill mode, no code, no advice."""
 
     finished = pyqtSignal(str)
     error = pyqtSignal(str)
@@ -28,17 +28,60 @@ class RefinerWorker(QThread):
 
     def run(self) -> None:
         try:
-            prompt = self._system_prompt or REFINER_PROMPT
+            prompt = self._system_prompt or DISTILLER_PROMPT
+            print(f"[DistillerWorker] 输入: {self._raw_text}")
+            print("[DistillerWorker] 正在蒸馏...")
             result = self._llm_client.generate(
                 prompt=self._raw_text,
                 system_prompt=prompt,
             )
+            print(f"[DistillerWorker] 蒸馏结果: {result}")
             self.finished.emit(result)
         except Exception as exc:
+            print(f"[DistillerWorker] 错误: {exc}")
             self.error.emit(str(exc))
 
     def cancel(self) -> None:
-        """Forcefully terminate the worker thread (e.g. on Esc)."""
+        self.terminate()
+        self.wait(1000)
+
+
+class ProcessorWorker(QThread):
+    """Process distilled intent through a skill mode — streams output to buffer."""
+
+    output_ready = pyqtSignal(str)
+    finished = pyqtSignal(str)
+    error = pyqtSignal(str)
+
+    def __init__(
+        self,
+        distilled_text: str,
+        llm_client: BaseLLM,
+        parent: QThread | None = None,
+        *,
+        system_prompt: str = "",
+    ) -> None:
+        super().__init__(parent)
+        self._distilled_text = distilled_text
+        self._llm_client = llm_client
+        self._system_prompt = system_prompt
+
+    def run(self) -> None:
+        try:
+            prompt = self._system_prompt or PROCESSOR_PROMPT
+            print(f"[ProcessorWorker] 输入意图: {self._distilled_text[:100]}...")
+            for chunk in self._llm_client.generate_stream(
+                prompt=self._distilled_text,
+                system_prompt=prompt,
+            ):
+                if chunk:
+                    self.output_ready.emit(chunk)
+            self.finished.emit("ok")
+        except Exception as exc:
+            print(f"[ProcessorWorker] 错误: {exc}")
+            self.error.emit(str(exc))
+
+    def cancel(self) -> None:
         self.terminate()
         self.wait(1000)
 
@@ -71,7 +114,7 @@ class ExecutorWorker(QThread):
                 prompt=self._command,
                 system_prompt=prompt,
             ):
-                if chunk:  # skip empty / whitespace-only junk
+                if chunk:
                     self.output_ready.emit(chunk)
             self.task_finished.emit("ok")
         except Exception as exc:
@@ -96,6 +139,7 @@ class ShellWorker(QThread):
     ) -> None:
         super().__init__(parent)
         self._command = command.strip()
+        self._terminal: SystemTerminal | None = None
 
     def run(self) -> None:
         self.task_started.emit()
@@ -106,10 +150,17 @@ class ShellWorker(QThread):
             self.quit()
 
         try:
-            terminal = SystemTerminal()
-            terminal.data_received.connect(self.output_ready.emit)
-            terminal.finished.connect(_on_done)
-            terminal.execute(self._command)
+            self._terminal = SystemTerminal()
+            self._terminal.data_received.connect(self.output_ready.emit)
+            self._terminal.finished.connect(_on_done)
+            self._terminal.execute(self._command)
             self.exec()
         except Exception as exc:
             self.task_finished.emit(str(exc))
+
+    def cancel(self) -> None:
+        """Terminate the underlying PTY and quit the event loop."""
+        if self._terminal is not None:
+            self._terminal.terminate()
+        self.quit()
+        self.wait(3000)

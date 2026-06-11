@@ -1,0 +1,16 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+
+# Python files stay LF
+*.py text eol=lf
+
+# Shell scripts stay LF
+*.sh text eol=lf
+
+# Batch files stay CRLF
+*.bat text eol=crlf
+
+# Binary files
+*.ico binary
+*.png binary
+*.jpg binary
