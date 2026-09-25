@@ -24,13 +24,13 @@ AI Agent 桌面应用 — 基于 PyQt6，集成 DeepSeek / Gemini 大模型，�
 - **手势拖拽交互** — 在输入框按住鼠标左键，左滑蒸馏到 AI 缓冲区，右滑直接写入终端
 - **四种思维模式 (Synapse Slots)** — 通用分析 / 设想合成 / 规划架构 / 决策执行，切换不同的 AI 人格
 - **多 LLM 支持** — DeepSeek + Google Gemini，抽象 BaseLLM 接口方便扩展
-- **持久 PTY 终端** — 基于 pywinpty 的交互式 cmd.exe，支持 xterm.js 前端渲染
+- **持久 PTY 终端** — Windows 使用 pywinpty/cmd.exe，macOS 使用系统 zsh，支持 xterm.js 前端渲染
 - **呼吸发光动效** — 任务执行时左右面板有翠绿/蓝色呼吸光晕
 - **暗色主题** — 类似现代 IDE 的深色 UI
 
 ## 环境要求
 
-- **Windows** (目前仅支持 Windows，依赖 pywinpty)
+- **Windows 10+** 或 **macOS 12+**
 - Python 3.10+
 - Conda (推荐)
 
@@ -56,7 +56,26 @@ copy share\.env.example .env
 python run.py
 ```
 
-或者双击 `kiner_launcher.bat` 一键启动。
+Windows 可以双击 `kiner_launcher.bat` 一键启动；macOS 直接执行 `python3 run.py`。
+
+### macOS 打包
+
+在 macOS 上执行以下命令生成可分发的 ZIP（并同时生成可选的 DMG）：
+
+```bash
+sh scripts/package_macos.sh
+```
+
+生成的文件位于 `dist/`：
+
+```text
+Kiner-macOS-<架构>-<版本>.zip
+Kiner-macOS-<架构>-<版本>.dmg
+```
+
+ZIP 解压后得到 `Kiner.app`，将它拖到“应用程序”即可。应用依赖会被封装到 `.app` 内，
+不需要重复创建 Python 虚拟环境。API Key 请首次保存到：
+`~/Library/Application Support/Kiner/.env`。
 
 ## 使用方式
 
