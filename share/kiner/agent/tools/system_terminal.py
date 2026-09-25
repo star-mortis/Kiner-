@@ -1,9 +1,89 @@
 from __future__ import annotations
 
 import os
+import shlex
+import struct
+import subprocess
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
-from winpty import PTY
+
+if os.name == "nt":
+    from winpty import PTY as _WinPTY
+else:
+    import fcntl
+    import pty
+    import termios
+
+
+class _UnixPTY:
+    """Small PTY adapter with the subset of the winpty API used by Kiner."""
+
+    def __init__(self, cols: int, rows: int) -> None:
+        self._cols = cols
+        self._rows = rows
+        self._master: int | None = None
+        self._process: subprocess.Popen[bytes] | None = None
+
+    def spawn(self, command: str, env: str | None = None) -> None:
+        master, slave = pty.openpty()
+        self._master = master
+        self.set_size(self._cols, self._rows)
+        environment = os.environ.copy()
+        if env:
+            environment.update(
+                item.split("=", 1)
+                for item in env.split("\0")
+                if "=" in item
+            )
+        self._process = subprocess.Popen(
+            command,
+            shell=True,
+            executable="/bin/zsh" if os.path.exists("/bin/zsh") else "/bin/bash",
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env=environment,
+            close_fds=True,
+        )
+        os.close(slave)
+
+    def read(self) -> str:
+        if self._master is None:
+            return ""
+        try:
+            return os.read(self._master, 4096).decode(
+                "utf-8", errors="replace"
+            )
+        except OSError:
+            return ""
+
+    def write(self, text: str) -> None:
+        if self._master is None:
+            raise OSError("PTY is not open")
+        os.write(self._master, text.encode("utf-8"))
+
+    def set_size(self, cols: int, rows: int) -> None:
+        self._cols, self._rows = cols, rows
+        if self._master is not None:
+            fcntl.ioctl(
+                self._master,
+                termios.TIOCSWINSZ,
+                struct.pack("HHHH", rows, cols, 0, 0),
+            )
+
+    def isalive(self) -> bool:
+        return self._process is not None and self._process.poll() is None
+
+    def close(self) -> None:
+        if self._process is not None and self.isalive():
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+        if self._master is not None:
+            os.close(self._master)
+            self._master = None
 
 
 class PtyReaderThread(QThread):
@@ -20,7 +100,7 @@ class PtyReaderThread(QThread):
 
     def __init__(
         self,
-        pty: PTY,
+        pty: object,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -66,7 +146,7 @@ class SystemTerminal(QObject):
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._pty: PTY | None = None
+        self._pty: _WinPTY | _UnixPTY | None = None
         self._reader: PtyReaderThread | None = None
         self._persistent = False
 
@@ -77,8 +157,11 @@ class SystemTerminal(QObject):
         self._cleanup()
         self._persistent = False
 
-        self._pty = PTY(80, 24)
-        spawn_cmd = f'cmd.exe /s /c "{command}"'
+        self._pty = self._new_pty()
+        if os.name == "nt":
+            spawn_cmd = f'cmd.exe /s /c "{command}"'
+        else:
+            spawn_cmd = f"/bin/sh -lc {shlex.quote(command)}"
         print(f"[SystemTerminal] execute: spawning {spawn_cmd!r}")
         env_block = self._build_env_block()
         self._pty.spawn(spawn_cmd, env=env_block)
@@ -97,7 +180,7 @@ class SystemTerminal(QObject):
         self._cleanup()
         self._persistent = True
 
-        self._pty = PTY(80, 24)
+        self._pty = self._new_pty()
         cwd = os.getcwd()
         print(f"[SystemTerminal] 启动持久 PTY cmd.exe (cwd={cwd})")
 
@@ -106,11 +189,17 @@ class SystemTerminal(QObject):
         # that may be dropped by certain shell configurations or winpty
         # edge-cases (observed after crashes where env inheritance fails).
         env_block = self._build_env_block()
-        self._pty.spawn("cmd.exe", env=env_block)
+        shell = "cmd.exe" if os.name == "nt" else (
+            "/bin/zsh -i" if os.path.exists("/bin/zsh") else "/bin/bash -i"
+        )
+        self._pty.spawn(shell, env=env_block)
         self._start_reader()
 
         # Set working directory once the shell is ready
-        self._pty.write(f"cd /d {cwd}\r\n")
+        if os.name == "nt":
+            self._pty.write(f"cd /d {cwd}\r\n")
+        else:
+            self._pty.write(f"cd {shlex.quote(cwd)}\r\n")
 
     def write_command(self, text: str) -> bool:
         """Write raw *text* to the PTY stdin.
@@ -171,6 +260,12 @@ class SystemTerminal(QObject):
         parts.append("")  # trailing null terminator
         return "\0".join(parts)
 
+    @staticmethod
+    def _new_pty() -> _WinPTY | _UnixPTY:
+        if os.name == "nt":
+            return _WinPTY(80, 24)
+        return _UnixPTY(80, 24)
+
     def _start_reader(self) -> None:
         assert self._pty is not None
         self._reader = PtyReaderThread(self._pty)
@@ -192,6 +287,8 @@ class SystemTerminal(QObject):
     def _cleanup(self) -> None:
         # Delete PTY first to unblock any pending read() in the reader thread
         if self._pty is not None:
+            if isinstance(self._pty, _UnixPTY):
+                self._pty.close()
             del self._pty
             self._pty = None
         if self._reader is not None:

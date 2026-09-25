@@ -1,11 +1,11 @@
 # Kiner — AI 结对编程机甲
 
-Kiner 是一个 Windows 桌面端的 AI 开发助手，将 LLM 意图理解与系统终端深度结合，提供硬核的结对编程体验。
+Kiner 是一个 Windows/macOS 桌面端的 AI 开发助手，将 LLM 意图理解与系统终端深度结合，提供硬核的结对编程体验。
 
 ## 核心功能
 
 - **左侧意图缓冲区**：输入需求后，由 DeepSeek/Gemini 大模型进行深度分析、架构梳理，输出结构化的 Markdown 方案
-- **右侧嵌入式终端**：基于 xterm.js + Windows PTY 的真实 cmd.exe 终端，无需额外配置
+- **右侧嵌入式终端**：基于 xterm.js + 系统 PTY 的真实交互式终端
 - **手势分发系统**：底部长按拖拽——向左拖拽发送给 AI 蒸馏分析，向右拖拽直接发给终端执行
 - **四种技能模式**（突触插槽）：
   - 通用分析 (GENERAL) — 语义拆解与背景梳理
@@ -18,7 +18,7 @@ Kiner 是一个 Windows 桌面端的 AI 开发助手，将 LLM 意图理解与�
 | 层 | 技术 |
 |---|------|
 | GUI | PyQt6 + QWebEngineView |
-| 终端 | xterm.js v5.5 + pywinpty (Windows PTY) |
+| 终端 | xterm.js v5.5 + pywinpty (Windows) / zsh PTY (macOS) |
 | LLM | DeepSeek API (主) / Google Gemini API (副) |
 | 语言 | Python 3.11+ |
 
@@ -63,7 +63,7 @@ share/
 
 ### 1. 环境要求
 
-- Windows 10+
+- Windows 10+ 或 macOS 12+
 - Python 3.11+
 - Conda (推荐) 或 venv
 
@@ -126,8 +126,8 @@ kiner_launcher.bat
 
 - **不要提交 `.env` 文件**——它包含你的 API Key，已在 `.gitignore` 中排除
 - 首次运行时确保网络通畅（需要访问 DeepSeek API）
-- 终端是真实的 Windows cmd.exe，请注意命令安全性
-- 项目目前仅支持 Windows（依赖 pywinpty）
+- Windows 终端是真实的 cmd.exe，macOS 终端使用系统 zsh，请注意命令安全性
+- Windows 使用 pywinpty，macOS 不安装该依赖
 
 ## License
 
